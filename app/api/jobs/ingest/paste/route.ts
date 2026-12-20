@@ -30,8 +30,25 @@ export async function POST(req: NextRequest) {
 
     const jobId = String(job._id);
 
-    // 2. Perform extraction directly (Groq LLM + heuristic fallback)
-    const extracted = await extractJobWithGroq(text);
+    // 2. Perform extraction directly using Groq AI (no demo fallback)
+    let extracted;
+    try {
+      extracted = await extractJobWithGroq(text);
+    } catch (aiErr: any) {
+      await IngestionJobRepository.update(jobId, {
+        status: "failed",
+        error: aiErr?.message || "AI job extraction failed",
+      });
+      return NextResponse.json(
+        {
+          success: false,
+          jobId,
+          status: "failed",
+          error: aiErr?.message || "AI job extraction failed. Please try again.",
+        },
+        { status: 502 }
+      );
+    }
 
     // 3. Update IngestionJob to completed status
     await IngestionJobRepository.update(jobId, {

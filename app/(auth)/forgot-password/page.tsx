@@ -43,7 +43,7 @@ function ForgotPasswordForm() {
 
       const msg =
         data.message ||
-        "If your email is registered in our platform, you will get a new password in your email to login.";
+        "If your email is registered on CodifyPro, a password reset link has been sent to your inbox. The link expires in 1 hour.";
       setNotificationMessage(msg);
       setIsModalOpen(true);
     } catch (err: any) {
@@ -68,7 +68,7 @@ function ForgotPasswordForm() {
           Forgot Password
         </h2>
         <p className="mt-2 text-sm text-text-secondary">
-          Enter your registered email address to receive your new password.
+          Enter your registered email address to receive a password reset link.
         </p>
       </div>
 
@@ -137,7 +137,7 @@ function ForgotPasswordForm() {
                     icon={<Mail className="h-4 w-4" />}
                   />
                   <p className="text-[11px] text-text-muted mt-1.5">
-                    We will verify your account and send a new secure password directly to your inbox.
+                    We will send a secure password reset link (valid for 1 hour) to your inbox.
                   </p>
                 </div>
 
@@ -147,7 +147,7 @@ function ForgotPasswordForm() {
                   className="w-full mt-2 font-bold gap-2"
                   isLoading={loading}
                 >
-                  <span>Submit &bull; Get New Password</span>
+                  <span>Send Reset Link</span>
                   <ArrowRight className="h-4 w-4" />
                 </Button>
               </form>

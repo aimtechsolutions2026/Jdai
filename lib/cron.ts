@@ -1,4 +1,5 @@
 import { connectToDatabase } from "./db";
+import { processEmailQueue } from "./email-queue";
 
 declare global {
   // eslint-disable-next-line no-var
@@ -16,6 +17,7 @@ export async function executeCronTask(): Promise<{
   timestamp: string;
   dbConnected: boolean;
   pingStatus: string;
+  emailQueue?: { skipped?: boolean; processed: number; sent: number; failed: number; retried: number };
 }> {
   const timestamp = new Date().toISOString();
   global.__codifypro_last_cron_run = timestamp;
@@ -31,7 +33,19 @@ export async function executeCronTask(): Promise<{
     console.warn(`[Cron:10m] Database connection check: ${err.message}`);
   }
 
-  // 2. Perform self-ping keep-alive if app URL is known
+  // 2. Drain any pending / retryable emails in the persistent EmailQueue
+  let emailQueueResult:
+    | { skipped?: boolean; processed: number; sent: number; failed: number; retried: number }
+    | undefined;
+  if (dbConnected) {
+    try {
+      emailQueueResult = await processEmailQueue({ batchSize: 30, delayMs: 200 });
+    } catch (err: any) {
+      console.warn(`[Cron:10m] Email queue drain warning: ${err.message}`);
+    }
+  }
+
+  // 3. Perform self-ping keep-alive if app URL is known
   let pingStatus = "skipped";
   try {
     const appUrl =
@@ -62,6 +76,7 @@ export async function executeCronTask(): Promise<{
     timestamp,
     dbConnected,
     pingStatus,
+    emailQueue: emailQueueResult,
   };
 }
 

@@ -2,6 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { ApplicationRepository, ProfileRepository, JobRepository, UserRepository } from "@/lib/repositories";
 import { createNotification } from "@/lib/notifications";
+import {
+  sendApplicationSubmittedEmail,
+  sendNewApplicantAlertEmail,
+  sendApplicationStatusEmail,
+  getAppUrl,
+} from "@/lib/brevo";
 
 export async function GET(req: NextRequest) {
   try {
@@ -113,6 +119,19 @@ export async function POST(req: NextRequest) {
     const allUsers = await UserRepository.findAll();
     const candidateUser = await UserRepository.findById(session.userId);
     const candidateName = candidateUser?.name || session.name || "Candidate";
+    const candidateEmail = candidateUser?.email || session.email;
+    const appUrl = getAppUrl(req);
+
+    if (candidateEmail) {
+      sendApplicationSubmittedEmail(
+        candidateEmail,
+        candidateName,
+        roleTitle,
+        company,
+        appUrl
+      ).catch((err) => console.warn("[Applications] Failed to send applicant email:", err));
+    }
+
     const staffToNotify = (allUsers || []).filter(
       (u: any) => u.role === "recruiter" || u.role === "admin"
     );
@@ -124,6 +143,17 @@ export async function POST(req: NextRequest) {
         actionUrl: "/recruiter/search",
         badgeText: roleTitle,
       });
+
+      if (staff.email) {
+        sendNewApplicantAlertEmail(
+          staff.email,
+          staff.name || "Recruiter",
+          candidateName,
+          roleTitle,
+          company,
+          appUrl
+        ).catch((err) => console.warn("[Applications] Failed to send staff alert email:", err));
+      }
     }
 
     return NextResponse.json({ success: true, application });
@@ -183,6 +213,18 @@ export async function PUT(req: NextRequest) {
         actionUrl: "/applications",
         badgeText: badge,
       });
+
+      const candidateUser = await UserRepository.findById(candidateUserId);
+      if (candidateUser?.email) {
+        sendApplicationStatusEmail(
+          candidateUser.email,
+          candidateUser.name || "Candidate",
+          roleTitle,
+          company,
+          status,
+          getAppUrl(req)
+        ).catch((err) => console.warn("[Applications] Failed to send status update email:", err));
+      }
     } catch (notifErr) {
       console.warn("Failed to create application update notification:", notifErr);
     }

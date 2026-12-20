@@ -18,11 +18,15 @@ import {
   Sparkles,
   ArrowLeft,
   AlertCircle,
+  Mail,
+  RefreshCw,
+  Send,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Modal } from "@/components/ui/dialog";
+import { EmailBroadcastToggle } from "@/components/admin/EmailBroadcastToggle";
 import { formatSalaryRange, formatRelativeTime } from "@/lib/utils";
 
 export default function AdminJobsPage() {
@@ -56,10 +60,93 @@ export default function AdminJobsPage() {
   const [deleteTarget, setDeleteTarget] = useState<any>(null);
   const [actionLoading, setActionLoading] = useState(false);
 
+  // Email broadcast & queue state
+  const [notifyAllUsers, setNotifyAllUsers] = useState(false);
+  const [emailAudience, setEmailAudience] = useState<"all" | "seekers">("all");
+  const [queueStats, setQueueStats] = useState<{
+    pending: number;
+    processing: number;
+    sent: number;
+    failed: number;
+    total: number;
+    running: boolean;
+  } | null>(null);
+  const [queueLoading, setQueueLoading] = useState(false);
+  const [broadcastTarget, setBroadcastTarget] = useState<any>(null);
+  const [broadcastAudience, setBroadcastAudience] = useState<"all" | "seekers">("all");
+
   useEffect(() => {
     fetchJobs();
     fetchCities();
+    fetchQueueStats();
   }, []);
+
+  const fetchQueueStats = async () => {
+    try {
+      const res = await fetch("/api/admin/email-queue");
+      if (res.ok) {
+        const data = await res.json();
+        setQueueStats(data.stats || null);
+      }
+    } catch {}
+  };
+
+  const handleQueueAction = async (action: "process" | "retry_failed") => {
+    setQueueLoading(true);
+    try {
+      const res = await fetch("/api/admin/email-queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Queue action failed");
+      if (action === "process") {
+        const r = data.result || {};
+        showFeedback(
+          "success",
+          r.skipped
+            ? "Email queue worker is already running."
+            : `Processed ${r.processed || 0}: ${r.sent || 0} sent, ${r.retried || 0} scheduled for retry, ${r.failed || 0} failed.`
+        );
+      } else {
+        showFeedback("success", `Requeued ${data.result?.requeuedCount || 0} failed email(s) for delivery.`);
+      }
+      await fetchQueueStats();
+    } catch (err: any) {
+      showFeedback("error", err.message || "Email queue action failed");
+    } finally {
+      setQueueLoading(false);
+    }
+  };
+
+  const executeManualBroadcast = async () => {
+    if (!broadcastTarget) return;
+    setActionLoading(true);
+    try {
+      const res = await fetch("/api/admin/email-queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "broadcast_job",
+          jobId: broadcastTarget._id,
+          audience: broadcastAudience,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to queue broadcast");
+      showFeedback(
+        "success",
+        `Queued ${data.result?.queuedCount || 0} email(s) for "${broadcastTarget.role}"!`
+      );
+      await fetchQueueStats();
+    } catch (err: any) {
+      showFeedback("error", err.message || "Failed to queue job broadcast");
+    } finally {
+      setActionLoading(false);
+      setBroadcastTarget(null);
+    }
+  };
 
   const fetchCities = async () => {
     try {
@@ -95,6 +182,8 @@ export default function AdminJobsPage() {
   const openCreateModal = () => {
     setJobModalMode("create");
     setIsCustomCity(false);
+    setNotifyAllUsers(false);
+    setEmailAudience("all");
     setJobForm({
       id: "",
       role: "",
@@ -115,6 +204,8 @@ export default function AdminJobsPage() {
   const openEditModal = (job: any) => {
     setJobModalMode("edit");
     setIsCustomCity(false);
+    setNotifyAllUsers(false);
+    setEmailAudience("all");
     setJobForm({
       id: job._id,
       role: job.role || "",
@@ -156,6 +247,8 @@ export default function AdminJobsPage() {
         jd: jobForm.description,
         description: jobForm.description,
         status: jobForm.status,
+        notifyAllUsers: jobForm.status === "published" ? notifyAllUsers : false,
+        emailAudience,
       };
 
       if (jobModalMode === "create") {
@@ -166,7 +259,10 @@ export default function AdminJobsPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to create job");
-        showFeedback("success", `Job "${jobForm.role}" posted successfully!`);
+        const qInfo = data.emailQueue?.queued
+          ? ` (${data.emailQueue.queuedCount} email(s) queued)`
+          : "";
+        showFeedback("success", `Job "${jobForm.role}" posted successfully!${qInfo}`);
       } else {
         const res = await fetch(`/api/jobs/${jobForm.id}`, {
           method: "PUT",
@@ -175,12 +271,16 @@ export default function AdminJobsPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to update job");
-        showFeedback("success", `Job "${jobForm.role}" updated successfully!`);
+        const qInfo = data.emailQueue?.queued
+          ? ` (${data.emailQueue.queuedCount} email(s) queued)`
+          : "";
+        showFeedback("success", `Job "${jobForm.role}" updated successfully!${qInfo}`);
       }
 
       setJobModalOpen(false);
       await fetchJobs();
       await fetchCities();
+      if (notifyAllUsers) await fetchQueueStats();
     } catch (err: any) {
       showFeedback("error", err.message || "Operation failed");
     } finally {
@@ -292,6 +392,70 @@ export default function AdminJobsPage() {
         </div>
       )}
 
+      {/* Persistent Email Queue Monitor */}
+      {queueStats && (
+        <div className="rounded-2xl border border-border bg-white p-4 shadow-card flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2 pr-2 border-r border-border">
+              <Mail className="h-4 w-4 text-primary" />
+              <span className="text-xs font-bold uppercase tracking-wider text-secondary">
+                Email Broadcast Queue
+              </span>
+            </div>
+            <Badge variant="outline" size="sm" className="text-xs">
+              Pending: <span className="font-bold ml-1">{queueStats.pending}</span>
+            </Badge>
+            <Badge variant="primary" size="sm" className="text-xs">
+              Processing: <span className="font-bold ml-1">{queueStats.processing}</span>
+            </Badge>
+            <Badge variant="success" size="sm" className="text-xs">
+              Sent: <span className="font-bold ml-1">{queueStats.sent}</span>
+            </Badge>
+            <Badge variant={queueStats.failed > 0 ? "error" : "default"} size="sm" className="text-xs">
+              Failed: <span className="font-bold ml-1">{queueStats.failed}</span>
+            </Badge>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-xs h-8 gap-1.5"
+              onClick={fetchQueueStats}
+              disabled={queueLoading}
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Refresh</span>
+            </Button>
+            {queueStats.pending > 0 && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                className="text-xs h-8 gap-1.5"
+                isLoading={queueLoading}
+                onClick={() => handleQueueAction("process")}
+              >
+                <Send className="h-3.5 w-3.5" />
+                <span>Process Queue</span>
+              </Button>
+            )}
+            {queueStats.failed > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-xs h-8 gap-1.5 text-error border-rose-200 hover:bg-rose-50"
+                isLoading={queueLoading}
+                onClick={() => handleQueueAction("retry_failed")}
+              >
+                <span>Retry Failed</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Filters & Search */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div className="max-w-xs w-full">
@@ -374,6 +538,19 @@ export default function AdminJobsPage() {
                           <Eye className="h-4 w-4" />
                         </Button>
                       </Link>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 px-2 text-primary hover:bg-blue-50"
+                        title="Send Job Email Broadcast"
+                        disabled={(job.status || "published") !== "published"}
+                        onClick={() => {
+                          setBroadcastAudience("all");
+                          setBroadcastTarget(job);
+                        }}
+                      >
+                        <Mail className="h-4 w-4" />
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -611,6 +788,14 @@ export default function AdminJobsPage() {
             </select>
           </div>
 
+          <EmailBroadcastToggle
+            enabled={notifyAllUsers}
+            onEnabledChange={setNotifyAllUsers}
+            audience={emailAudience}
+            onAudienceChange={setEmailAudience}
+            disabled={jobForm.status !== "published"}
+          />
+
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-border">
             <Button
               type="button"
@@ -625,6 +810,59 @@ export default function AdminJobsPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Manual Job Broadcast Modal */}
+      <Modal
+        isOpen={Boolean(broadcastTarget)}
+        onClose={() => setBroadcastTarget(null)}
+        title="Send Job Email Broadcast"
+        description="Queue a professional new-job email via Brevo SMTP."
+        maxWidth="sm"
+      >
+        <div className="space-y-4 pt-2">
+          <p className="text-xs text-text-primary leading-relaxed">
+            Queue email alert for{" "}
+            <span className="font-bold text-primary">{broadcastTarget?.role}</span> at{" "}
+            <span className="font-semibold">{broadcastTarget?.companyName}</span>.
+          </p>
+          <div>
+            <label className="block text-xs font-bold uppercase text-text-secondary mb-1">
+              Recipient Audience
+            </label>
+            <select
+              value={broadcastAudience}
+              onChange={(e) =>
+                setBroadcastAudience(e.target.value === "seekers" ? "seekers" : "all")
+              }
+              className="w-full rounded-xl border border-border bg-white px-3 py-2 text-sm text-text-primary"
+            >
+              <option value="all">All Active Users</option>
+              <option value="seekers">Job Seekers Only</option>
+            </select>
+          </div>
+          <div className="flex items-center justify-end gap-2 pt-3 border-t border-border">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setBroadcastTarget(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              isLoading={actionLoading}
+              onClick={executeManualBroadcast}
+              className="gap-1.5"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>Queue Emails</span>
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       {/* Delete Confirmation Modal */}

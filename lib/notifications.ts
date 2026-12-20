@@ -37,7 +37,8 @@ export async function createNotification(
 }
 
 /**
- * Dispatches job_match notifications to active seekers when a new job is published.
+ * Dispatches in-app job_match notifications to active seekers when a new job is published.
+ * Email broadcasts are handled explicitly via the persistent EmailQueue (opt-in from admin UI).
  */
 export async function notifyMatchingSeekersOfJob(job: any) {
   try {
@@ -51,6 +52,7 @@ export async function notifyMatchingSeekersOfJob(job: any) {
     const location = job.location || "Remote";
 
     const candidatesToNotify = seekers.slice(0, 50);
+
     for (const seeker of candidatesToNotify) {
       await createNotification(String(seeker._id), "job_match", {
         title: `New Position: ${roleName}`,

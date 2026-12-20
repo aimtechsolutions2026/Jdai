@@ -3,6 +3,7 @@ import { LoginSchema } from "@/lib/zod-schemas";
 import { UserRepository } from "@/lib/repositories";
 import { verifyPassword, createToken, AUTH_COOKIE_NAME } from "@/lib/auth";
 import { connectToDatabase } from "@/lib/db";
+import { sendLoginAlertEmail, getAppUrl } from "@/lib/brevo";
 
 export async function POST(req: NextRequest) {
   try {
@@ -53,6 +54,16 @@ export async function POST(req: NextRequest) {
       role: user.role,
       name: user.name,
     });
+
+    // Send login security alert via Brevo SMTP (non-blocking)
+    const forwardedFor = req.headers.get("x-forwarded-for");
+    const ip = forwardedFor ? forwardedFor.split(",")[0].trim() : req.headers.get("x-real-ip") || "Unknown";
+    const userAgent = req.headers.get("user-agent") || "Unknown browser/device";
+    sendLoginAlertEmail(user.email, user.name, getAppUrl(req), {
+      ip,
+      userAgent,
+      timestamp: new Date().toUTCString(),
+    }).catch((err) => console.warn("[Login] Failed to send login alert email:", err));
 
     const response = NextResponse.json({
       success: true,

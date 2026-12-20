@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { getSessionUser } from "@/lib/auth";
 import { UserRepository } from "@/lib/repositories";
+import { sendPasswordChangedEmail, getAppUrl } from "@/lib/brevo";
 
 export async function PUT(req: NextRequest) {
   try {
@@ -51,6 +52,11 @@ export async function PUT(req: NextRequest) {
 
     const passwordHash = await bcrypt.hash(newPassword, 10);
     await UserRepository.updateUser(session.userId, { passwordHash });
+
+    // Send password-changed confirmation via Brevo SMTP (non-blocking)
+    sendPasswordChangedEmail(user.email, user.name, getAppUrl(req)).catch((err) =>
+      console.warn("[ChangePassword] Failed to send confirmation email:", err)
+    );
 
     return NextResponse.json({
       success: true,

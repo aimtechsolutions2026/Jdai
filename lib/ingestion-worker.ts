@@ -145,12 +145,16 @@ export async function processJdLinkJob(jobId: string, url: string) {
           .trim()
           .slice(0, 10000);
       }
-    } catch (fetchErr) {
-      console.warn(`[Worker] URL fetch failed for ${url}, using simulated text:`, fetchErr);
+    } catch (fetchErr: any) {
+      throw new Error(
+        `Failed to fetch job URL (${fetchErr?.message || "network error"}). Please paste the job description text directly.`
+      );
     }
 
     if (!pageText || pageText.length < 50) {
-      pageText = `Software Engineer position at leading tech venture found at ${url}. Requires modern full-stack development, React, TypeScript, and microservice architecture.`;
+      throw new Error(
+        "Could not extract enough job text from this URL (it may require JavaScript rendering or login). Please paste the job description text directly."
+      );
     }
 
     const extracted = await extractJobWithGroq(pageText);

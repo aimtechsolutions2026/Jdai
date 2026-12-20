@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { JobRepository } from "@/lib/repositories";
 import { getSessionUser } from "@/lib/auth";
+import { enqueueJobBroadcast } from "@/lib/email-queue";
+import { getAppUrl } from "@/lib/brevo";
 
 export async function GET(
   req: NextRequest,
@@ -45,18 +47,50 @@ export async function PUT(
     }
 
     const body = await req.json();
-    if (body.city !== undefined) {
-      let normalizedCity = body.city ? String(body.city).trim() : "";
+    const {
+      notifyAllUsers = false,
+      emailAudience = "all",
+      ...jobUpdates
+    } = body || {};
+
+    if (jobUpdates.city !== undefined) {
+      let normalizedCity = jobUpdates.city ? String(jobUpdates.city).trim() : "";
       if (normalizedCity) {
         normalizedCity = normalizedCity
           .split(" ")
           .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1).toLowerCase() : ""))
           .join(" ");
       }
-      body.city = normalizedCity;
+      jobUpdates.city = normalizedCity;
     }
-    const updated = await JobRepository.update(params.id, body);
-    return NextResponse.json({ success: true, job: updated });
+
+    const updated = await JobRepository.update(params.id, jobUpdates);
+    let emailQueue: { queued: boolean; batchId?: string; queuedCount?: number; audience?: string; error?: string } = {
+      queued: false,
+    };
+
+    if (updated && updated.status === "published" && notifyAllUsers) {
+      try {
+        const queueResult = await enqueueJobBroadcast(updated, {
+          appUrl: getAppUrl(req),
+          audience: emailAudience === "seekers" ? "seekers" : "all",
+        });
+        emailQueue = {
+          queued: true,
+          batchId: queueResult.batchId,
+          queuedCount: queueResult.queuedCount,
+          audience: queueResult.audience,
+        };
+      } catch (queueErr: any) {
+        console.error("[Jobs PUT] Failed to enqueue job broadcast:", queueErr);
+        emailQueue = {
+          queued: false,
+          error: queueErr?.message || "Failed to enqueue email broadcast",
+        };
+      }
+    }
+
+    return NextResponse.json({ success: true, job: updated, emailQueue });
   } catch (error) {
     return NextResponse.json({ error: "Failed to update job" }, { status: 500 });
   }

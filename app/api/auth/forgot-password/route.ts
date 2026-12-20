@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import crypto from "crypto";
 import { UserRepository } from "@/lib/repositories";
-import { sendNewPasswordEmail } from "@/lib/brevo";
-import { hashPassword } from "@/lib/auth";
+import { sendPasswordResetEmail, getAppUrl } from "@/lib/brevo";
 
 export async function POST(req: NextRequest) {
   try {
@@ -20,33 +19,43 @@ export async function POST(req: NextRequest) {
     const user = await UserRepository.findByEmail(cleanEmail);
 
     if (user) {
-      // Generate a clean, secure new password that meets validation rules:
-      // (at least 8 chars, uppercase, lowercase, number, symbol)
-      const randomSuffix = crypto.randomBytes(3).toString("hex").toUpperCase();
-      const newPassword = `Codify#${randomSuffix}9`;
-
-      const passwordHash = await hashPassword(newPassword);
+      // Generate a secure single-use reset token valid for 1 hour
+      const resetToken = crypto.randomBytes(32).toString("hex");
+      const resetExpires = new Date(Date.now() + 60 * 60 * 1000);
 
       await UserRepository.updateUser(String(user._id), {
-        passwordHash,
-        resetPasswordToken: undefined,
-        resetPasswordExpires: undefined,
+        resetPasswordToken: resetToken,
+        resetPasswordExpires: resetExpires,
       });
 
-      const origin =
-        process.env.NEXT_PUBLIC_APP_URL ||
-        req.headers.get("origin") ||
-        "http://localhost:3000";
-      const loginUrl = `${origin}/login`;
+      const appUrl = getAppUrl(req);
+      const resetUrl = `${appUrl}/reset-password?token=${encodeURIComponent(resetToken)}`;
 
-      await sendNewPasswordEmail(user.email, newPassword, loginUrl, user.name);
+      const emailResult = await sendPasswordResetEmail(
+        user.email,
+        resetUrl,
+        user.name
+      );
+
+      if (!emailResult.success) {
+        // Roll back the token so stale tokens don't remain valid
+        await UserRepository.updateUser(String(user._id), {
+          resetPasswordToken: null,
+          resetPasswordExpires: null,
+        });
+        console.error("[FORGOT PASSWORD] Brevo email failed:", emailResult.error);
+        return NextResponse.json(
+          { error: "Failed to send password reset email. Please try again later." },
+          { status: 500 }
+        );
+      }
     }
 
     // Always respond with success to prevent user email enumeration
     return NextResponse.json({
       success: true,
       message:
-        "If your email is registered in our platform, you will get a new password in your email to login.",
+        "If your email is registered on CodifyPro, a password reset link has been sent to your inbox. The link expires in 1 hour.",
     });
   } catch (err: any) {
     console.error("[FORGOT PASSWORD ERROR]", err);
@@ -56,4 +65,3 @@ export async function POST(req: NextRequest) {
     );
   }
 }
-

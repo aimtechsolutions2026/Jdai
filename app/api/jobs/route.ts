@@ -3,6 +3,8 @@ import { JobRepository } from "@/lib/repositories";
 import { getSessionUser } from "@/lib/auth";
 import { JobCreateSchema } from "@/lib/zod-schemas";
 import { notifyMatchingSeekersOfJob } from "@/lib/notifications";
+import { enqueueJobBroadcast } from "@/lib/email-queue";
+import { getAppUrl } from "@/lib/brevo";
 
 export async function GET(req: NextRequest) {
   try {
@@ -73,7 +75,13 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
-    let normalizedCity = body.city ? String(body.city).trim() : "";
+    const {
+      notifyAllUsers = false,
+      emailAudience = "all",
+      ...jobData
+    } = body || {};
+
+    let normalizedCity = jobData.city ? String(jobData.city).trim() : "";
     if (normalizedCity) {
       normalizedCity = normalizedCity
         .split(" ")
@@ -82,20 +90,46 @@ export async function POST(req: NextRequest) {
     }
 
     const newJob = await JobRepository.create({
-      ...body,
+      ...jobData,
       city: normalizedCity,
       postedAt: new Date(),
-      status: body.status || "published",
+      status: jobData.status || "published",
     });
 
-    // Event Trigger: Notify active seekers of new matching job
+    // Event Trigger: In-app notifications for active seekers
+    let emailQueue: { queued: boolean; batchId?: string; queuedCount?: number; audience?: string; error?: string } = {
+      queued: false,
+    };
+
     if (newJob.status === "published") {
       notifyMatchingSeekersOfJob(newJob).catch((err) =>
         console.warn("Failed to notify seekers of new job:", err)
       );
+
+      // Optional persistent email broadcast queue requested by admin
+      if (notifyAllUsers) {
+        try {
+          const queueResult = await enqueueJobBroadcast(newJob, {
+            appUrl: getAppUrl(req),
+            audience: emailAudience === "seekers" ? "seekers" : "all",
+          });
+          emailQueue = {
+            queued: true,
+            batchId: queueResult.batchId,
+            queuedCount: queueResult.queuedCount,
+            audience: queueResult.audience,
+          };
+        } catch (queueErr: any) {
+          console.error("[Jobs POST] Failed to enqueue job broadcast:", queueErr);
+          emailQueue = {
+            queued: false,
+            error: queueErr?.message || "Failed to enqueue email broadcast",
+          };
+        }
+      }
     }
 
-    return NextResponse.json({ success: true, job: newJob });
+    return NextResponse.json({ success: true, job: newJob, emailQueue });
   } catch (error) {
     return NextResponse.json({ error: "Failed to create job" }, { status: 500 });
   }

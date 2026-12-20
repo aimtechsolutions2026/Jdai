@@ -3,6 +3,7 @@ import { RegisterSchema } from "@/lib/zod-schemas";
 import { UserRepository, ProfileRepository } from "@/lib/repositories";
 import { hashPassword, createToken, AUTH_COOKIE_NAME } from "@/lib/auth";
 import { connectToDatabase } from "@/lib/db";
+import { sendWelcomeEmail, getAppUrl } from "@/lib/brevo";
 
 export async function POST(req: NextRequest) {
   try {
@@ -87,6 +88,11 @@ export async function POST(req: NextRequest) {
       role: user.role,
       name: user.name,
     });
+
+    // Send welcome email via Brevo SMTP (non-blocking)
+    sendWelcomeEmail(user.email, user.name, user.role, getAppUrl(req)).catch((err) =>
+      console.warn("[Signup] Failed to send welcome email:", err)
+    );
 
     const response = NextResponse.json({
       success: true,

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import bcrypt from "bcryptjs";
 import { UserRepository } from "@/lib/repositories";
+import { sendPasswordResetSuccessEmail, getAppUrl } from "@/lib/brevo";
 
 export async function POST(req: NextRequest) {
   try {
@@ -52,6 +53,11 @@ export async function POST(req: NextRequest) {
       resetPasswordToken: null,
       resetPasswordExpires: null,
     });
+
+    // Send confirmation email via Brevo SMTP (non-blocking)
+    sendPasswordResetSuccessEmail(user.email, user.name, getAppUrl(req)).catch((err) =>
+      console.warn("[ResetPassword] Failed to send confirmation email:", err)
+    );
 
     return NextResponse.json({
       success: true,

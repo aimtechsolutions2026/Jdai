@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSessionUser } from "@/lib/auth";
 import { UserRepository } from "@/lib/repositories";
+import {
+  sendAccountStatusEmail,
+  sendAdminDeletionRequestEmail,
+  getAppUrl,
+} from "@/lib/brevo";
 
 export async function PUT(req: NextRequest) {
   try {
@@ -23,6 +28,14 @@ export async function PUT(req: NextRequest) {
     if (!updated) {
       return NextResponse.json({ error: "User not found." }, { status: 404 });
     }
+
+    // Send status change confirmation email via Brevo SMTP (non-blocking)
+    sendAccountStatusEmail(
+      updated.email,
+      updated.name,
+      isActive ? "activated" : "deactivated",
+      getAppUrl(req)
+    ).catch((err) => console.warn("[AccountStatus] Failed to send status email:", err));
 
     return NextResponse.json({
       success: true,
@@ -56,6 +69,35 @@ export async function POST(req: NextRequest) {
         return NextResponse.json({ error: "User not found." }, { status: 404 });
       }
 
+      const appUrl = getAppUrl(req);
+      const deletionReason = reason?.trim() || "User requested account deletion via dashboard.";
+
+      // Notify user (non-blocking)
+      sendAccountStatusEmail(
+        updated.email,
+        updated.name,
+        "deletion_requested",
+        appUrl,
+        deletionReason
+      ).catch((err) => console.warn("[AccountStatus] Failed to send deletion email to user:", err));
+
+      // Notify all admins (non-blocking)
+      UserRepository.getAllUsers()
+        .then((users: any[]) => {
+          const admins = (users || []).filter((u: any) => u.role === "admin" && u.email);
+          for (const admin of admins.slice(0, 10)) {
+            sendAdminDeletionRequestEmail(
+              admin.email,
+              admin.name || "Admin",
+              updated.email,
+              updated.name,
+              deletionReason,
+              appUrl
+            ).catch((err) => console.warn("[AccountStatus] Failed to notify admin:", err));
+          }
+        })
+        .catch((err) => console.warn("[AccountStatus] Failed to look up admins for alert:", err));
+
       return NextResponse.json({
         success: true,
         deletionRequested: true,
@@ -66,11 +108,20 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === "cancel_deletion") {
-      await UserRepository.updateUser(session.userId, {
+      const updated = await UserRepository.updateUser(session.userId, {
         deletionRequested: false,
         deletionRequestedAt: null,
         deletionReason: "",
       });
+
+      if (updated) {
+        sendAccountStatusEmail(
+          updated.email,
+          updated.name,
+          "deletion_cancelled",
+          getAppUrl(req)
+        ).catch((err) => console.warn("[AccountStatus] Failed to send cancellation email:", err));
+      }
 
       return NextResponse.json({
         success: true,

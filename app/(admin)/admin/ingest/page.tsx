@@ -32,6 +32,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { formatSalaryRange } from "@/lib/utils";
 import { sanitizeJD } from "@/lib/sanitize";
+import { EmailBroadcastToggle } from "@/components/admin/EmailBroadcastToggle";
 
 export const DEMO_JOB_PRESETS = [
   {
@@ -159,13 +160,16 @@ export default function AdminIngestPage() {
   const [extractedDraft, setExtractedDraft] = useState<any | null>(null);
   const [newSkillInput, setNewSkillInput] = useState("");
   const [jdViewMode, setJdViewMode] = useState<"preview" | "edit">("preview");
+  const [notifyAllUsers, setNotifyAllUsers] = useState(false);
+  const [emailAudience, setEmailAudience] = useState<"all" | "seekers">("all");
 
   const normalizeExtracted = (raw: any) => {
     return {
-      role: raw.role || "Software Engineer",
-      companyName: raw.companyName || "Tech Company",
+      role: raw.role || "",
+      companyName: raw.companyName || "",
       companyLogoUrl: raw.companyLogoUrl || "",
-      location: raw.location || "Remote",
+      location: raw.location || "",
+      city: raw.city || "",
       pincode: raw.pincode || "",
       jobType: raw.jobType || "remote",
       salaryRange: {
@@ -175,7 +179,7 @@ export default function AdminIngestPage() {
       },
       experienceRequired: {
         min: raw.experienceRequired?.min ?? 0,
-        max: raw.experienceRequired?.max ?? 5,
+        max: raw.experienceRequired?.max ?? 0,
       },
       skills: Array.isArray(raw.skills) ? raw.skills : [],
       applyMode: raw.applyMode || "easy-apply",
@@ -353,13 +357,18 @@ export default function AdminIngestPage() {
           ...extractedDraft,
           source: activeTab === "paste-link" ? "link" : "manual-paste",
           status: "published",
+          notifyAllUsers,
+          emailAudience,
         }),
       });
 
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Failed to publish job");
 
-      setSuccessMsg("Job published live to the platform catalog!");
+      const queueInfo = data.emailQueue?.queued
+        ? ` ${data.emailQueue.queuedCount} user email(s) queued for delivery.`
+        : "";
+      setSuccessMsg(`Job published live to the platform catalog!${queueInfo}`);
       setTimeout(() => {
         router.push("/admin/jobs");
       }, 1200);
@@ -1433,6 +1442,14 @@ export default function AdminIngestPage() {
                     </ul>
                   </CardContent>
                 </Card>
+
+                {/* Email Broadcast Queue Option */}
+                <EmailBroadcastToggle
+                  enabled={notifyAllUsers}
+                  onEnabledChange={setNotifyAllUsers}
+                  audience={emailAudience}
+                  onAudienceChange={setEmailAudience}
+                />
 
                 {/* Final Publish Button */}
                 <div className="pt-2">

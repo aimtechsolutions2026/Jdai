@@ -6,9 +6,49 @@ import {
   JobExtractedData,
 } from "./zod-schemas";
 
-const groqApiKey = process.env.GROQ_API_KEY;
+const groqApiKey = process.env.GROQ_API_KEY?.trim();
 const groq = groqApiKey ? new Groq({ apiKey: groqApiKey }) : null;
-const AI_MODEL = process.env.AI_MODEL || "llama-3.3-70b-versatile";
+const AI_MODEL = process.env.AI_MODEL?.trim() || "openai/gpt-oss-120b";
+const AI_FALLBACK_MODELS = [
+  process.env.AI_FALLBACK_MODEL?.trim(),
+  "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
+].filter((m, idx, arr): m is string => Boolean(m) && m !== AI_MODEL && arr.indexOf(m) === idx);
+
+async function callGroqJson(systemPrompt: string, userPrompt: string): Promise<{ content: string; model: string }> {
+  if (!groq) {
+    throw new Error("GROQ_API_KEY is not configured.");
+  }
+
+  const modelsToTry = [AI_MODEL, ...AI_FALLBACK_MODELS];
+  let lastError: any = null;
+
+  for (const model of modelsToTry) {
+    try {
+      const response = await groq.chat.completions.create({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: userPrompt },
+        ],
+        temperature: 0.1,
+        response_format: { type: "json_object" },
+      });
+      const content = response.choices[0]?.message?.content || "";
+      if (content && content.trim().length > 0) {
+        return { content, model };
+      }
+      throw new Error(`Model ${model} returned an empty response.`);
+    } catch (err: any) {
+      lastError = err;
+      console.warn(`[Groq] Model "${model}" failed:`, err?.message || err);
+    }
+  }
+
+  throw new Error(
+    `All Groq AI models failed (${modelsToTry.join(", ")}). Last error: ${lastError?.message || "Unknown error"}`
+  );
+}
 
 export const COMMON_TECH_SKILLS = [
   "TypeScript", "JavaScript", "Python", "Java", "C++", "C#", "C", "Go", "Golang", "Rust", "Ruby",
@@ -341,21 +381,11 @@ Resume Content:
 ${resumeRawText.slice(0, 14000)}`;
 
   try {
-    const response = await groq.chat.completions.create({
-      model: AI_MODEL,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a specialized JSON resume parser that outputs strictly valid JSON matching the exact schema with all fields populated.",
-        },
-        { role: "user", content: prompt },
-      ],
-      temperature: 0.1,
-      response_format: { type: "json_object" },
-    });
+    const { content } = await callGroqJson(
+      "You are a specialized JSON resume parser that outputs strictly valid JSON matching the exact schema with all fields populated.",
+      prompt
+    );
 
-    const content = response.choices[0]?.message?.content || "{}";
     const cleaned = content.replace(/^```json\s*/i, "").replace(/```$/g, "").trim();
     const parsed = JSON.parse(cleaned);
 
@@ -430,7 +460,7 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
     }
   }
   if (!companyName) {
-    companyName = "Tech Venture";
+    companyName = "";
   }
 
   // 2. Inferred Role
@@ -454,7 +484,7 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
     }
   }
   if (!role) {
-    role = lines[0] && lines[0].length <= 50 ? lines[0] : "Senior Full-Stack Engineer";
+    role = lines[0] && lines[0].length <= 60 ? lines[0] : "";
   }
 
   // 3. Indian context & Currency detection
@@ -513,22 +543,12 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
     }
   }
 
-  // Default salary if none found in text
-  if (minSalary === 0 && maxSalary === 0) {
-    if (isIndianContext) {
-      minSalary = 1600000;
-      maxSalary = 2600000;
-      currency = "INR";
-    } else {
-      minSalary = 130000;
-      maxSalary = 180000;
-      currency = "USD";
-    }
-  }
+  // Do not invent fake/demo salaries when unspecified in text
+  // (keep min=0, max=0 with detected currency)
 
   // 5. Experience
-  let minExp = 2;
-  let maxExp = 5;
+  let minExp = 0;
+  let maxExp = 0;
   const expRangeMatch = cleanText.match(/(?:Experience|Exp)\s*[:\-]?\s*(\d+)\s*(?:-|to)\s*(\d+)\s*(?:years?|yrs?)/i) ||
                         cleanText.match(/(\d+)\s*(?:-|to)\s*(\d+)\s*(?:years?|yrs?)(?:\s*of\s*experience)?/i);
   if (expRangeMatch) {
@@ -565,9 +585,7 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
       location = isIndianCity ? `${city}, India (Hybrid)` : `${city}, USA`;
     }
   }
-  if (!location) {
-    location = isIndianContext ? "Bengaluru, India (Hybrid)" : "Remote";
-  }
+  // Do not invent a fake location when unspecified in text
 
   const pincodeMatch = cleanText.match(/\b([1-9][0-9]{5})\b/);
   const pincode = pincodeMatch ? pincodeMatch[1] : "";
@@ -582,13 +600,13 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
     jobType = "hybrid";
   }
 
-  // 8. Skills
+  // 8. Skills (only skills actually present in text — no fake defaults)
   const detectedSkills = Array.from(
     new Set(
       COMMON_TECH_SKILLS.filter((s) => new RegExp(`\\b${s.replace(/\+/g, "\\+")}\\b`, "i").test(cleanText))
     )
   );
-  const skills = detectedSkills.length > 0 ? detectedSkills : ["TypeScript", "React", "Node.js", "PostgreSQL"];
+  const skills = detectedSkills;
 
   // 9. Apply URL & Mode
   let applyUrl = "";
@@ -644,10 +662,10 @@ export function fallbackJobParser(jobText: string): JobExtractedData {
 // JOB POSTING EXTRACTION (AI INGESTION ENGINE)
 // ============================================================================
 export async function extractJobWithGroq(jobText: string): Promise<JobExtractedData> {
-  const fallback = fallbackJobParser(jobText);
-
   if (!groq) {
-    return fallback;
+    throw new Error(
+      "AI service is not configured. Please set GROQ_API_KEY in your environment to extract job descriptions."
+    );
   }
 
   const prompt = `You are an expert HR and recruitment AI parser.
@@ -659,19 +677,31 @@ CRITICAL INSTRUCTIONS FOR SALARY & CURRENCY:
      Convert LPA or Lakhs to full numeric values: for example "12 LPA" is 1200000, "18.5 LPA" is 1850000.
    - If the job mentions $, USD, Dollar, "k" (e.g. "$130,000 - $170,000", "$140k - $180k"), set "currency": "USD" and convert to full numeric values (e.g. 140000).
    - If EUR (€) or GBP (£) are explicitly mentioned, use "EUR" or "GBP".
-   - If salary is unspecified or undisclosed, default min to 0, max to 0, and currency to "INR" or "USD" based on location.
+   - If salary is unspecified or undisclosed, set min to 0 and max to 0 (DO NOT invent numbers).
 
 2. Full Job Description (jd):
-   - Format the JD in clean, sanitized HTML with <h3> for headings, <p> for paragraphs, and <ul><li> for bullet points. Do not return markdown.
+   - Format the JD in clean, sanitized HTML with <h3> for headings, <p> for paragraphs, and <ul><li> for bullet points. Do not return markdown. Include all real details from the input text.
 
-3. Extract role title, company name, location, pincode, experienceRequired (min, max in years), jobType ("remote" | "onsite" | "hybrid"), skills array, applyUrl (if external apply link found), and applyMode ("external" | "easy-apply").
+3. Do NOT invent fake/demo values for missing fields. If experience or salary is not stated, use 0. If skills are not stated, use []. If city/pincode/applyUrl are not stated, use "".
+
+4. Extract:
+   - companyName
+   - role (exact job title)
+   - location (e.g. "Bengaluru, India" or "San Francisco, CA" or "Remote")
+   - city (city name only if mentioned, else "")
+   - pincode (postal/PIN code if mentioned, else "")
+   - experienceRequired (min, max in years; 0 if unspecified)
+   - jobType ("remote" | "onsite" | "hybrid")
+   - skills (array of skills mentioned in the text)
+   - applyUrl (external apply URL if present, else "")
+   - applyMode ("external" if applyUrl exists, else "easy-apply")
 
 Output pure raw JSON only. Do not wrap in markdown codeblocks.
 
 Schema:
 {
   "companyName": "string",
-  "companyLogoUrl": "string (empty string if not found)",
+  "companyLogoUrl": "string",
   "role": "string",
   "jd": "full sanitized job description in HTML format with <h3>, <p>, and <ul><li> tags",
   "salaryRange": {
@@ -679,14 +709,15 @@ Schema:
     "max": number,
     "currency": "USD" | "INR" | "EUR" | "GBP"
   },
-  "location": "string (e.g. San Francisco, CA or Bengaluru, India or Remote)",
+  "location": "string",
+  "city": "string",
   "pincode": "string",
   "experienceRequired": {
     "min": number,
     "max": number
   },
   "jobType": "remote" | "onsite" | "hybrid",
-  "applyUrl": "string (URL if found, else empty)",
+  "applyUrl": "string",
   "applyMode": "external" | "easy-apply",
   "skills": ["Skill1", "Skill2"]
 }
@@ -694,100 +725,88 @@ Schema:
 Job text:
 ${jobText.slice(0, 12000)}`;
 
-  try {
-    let content = "";
-    try {
-      const response = await groq.chat.completions.create({
-        model: AI_MODEL,
-        messages: [
-          {
-            role: "system",
-            content: "You extract structured job information into valid JSON with precise USD or INR currency detection according to the schema.",
-          },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-      });
-      content = response.choices[0]?.message?.content || "";
-    } catch (primaryErr: any) {
-      console.warn("Primary Groq model error, trying fallback model llama-3.1-8b-instant:", primaryErr?.message);
-      const fallbackResponse = await groq.chat.completions.create({
-        model: "llama-3.1-8b-instant",
-        messages: [
-          {
-            role: "system",
-            content: "You extract structured job information into valid JSON with precise USD or INR currency detection according to the schema.",
-          },
-          { role: "user", content: prompt },
-        ],
-        temperature: 0.1,
-        response_format: { type: "json_object" },
-      });
-      content = fallbackResponse.choices[0]?.message?.content || "";
-    }
+  const { content } = await callGroqJson(
+    "You extract structured job information strictly from the provided text into valid JSON. Never invent demo data.",
+    prompt
+  );
 
-    const firstBrace = content.indexOf("{");
-    const lastBrace = content.lastIndexOf("}");
-    if (firstBrace === -1 || lastBrace === -1) throw new Error("No JSON in response");
-
-    const parsed = JSON.parse(content.slice(firstBrace, lastBrace + 1));
-
-    // Coerce and sanitize parsed fields before validation
-    const normalizedSalaryMin = Number(parsed.salaryRange?.min) || fallback.salaryRange.min;
-    const normalizedSalaryMax = Number(parsed.salaryRange?.max) || fallback.salaryRange.max;
-    const rawCurrency = String(parsed.salaryRange?.currency || "").toUpperCase();
-    const normalizedCurrency = ["INR", "USD", "EUR", "GBP"].includes(rawCurrency)
-      ? rawCurrency
-      : fallback.salaryRange.currency;
-
-    const rawJobType = String(parsed.jobType || "").toLowerCase();
-    const normalizedJobType = rawJobType.includes("remot")
-      ? "remote"
-      : rawJobType.includes("hybr")
-      ? "hybrid"
-      : rawJobType.includes("onsite") || rawJobType.includes("office")
-      ? "onsite"
-      : fallback.jobType;
-
-    const normalizedExpMin = Number(parsed.experienceRequired?.min) ?? fallback.experienceRequired.min;
-    const normalizedExpMax = Number(parsed.experienceRequired?.max) ?? fallback.experienceRequired.max;
-
-    const applyUrl = parsed.applyUrl || fallback.applyUrl || "";
-    const applyMode = parsed.applyMode === "external" || parsed.applyMode === "easy-apply"
-      ? parsed.applyMode
-      : applyUrl ? "external" : fallback.applyMode;
-
-    const skills = Array.isArray(parsed.skills) && parsed.skills.length > 0
-      ? Array.from(new Set([...parsed.skills, ...fallback.skills.slice(0, 3)]))
-      : fallback.skills;
-
-    const sanitizedData = {
-      companyName: parsed.companyName && !/tech company/i.test(parsed.companyName) ? parsed.companyName : fallback.companyName,
-      companyLogoUrl: parsed.companyLogoUrl || "",
-      role: parsed.role && !/software engineer/i.test(parsed.role) ? parsed.role : (fallback.role || parsed.role || "Software Engineer"),
-      jd: parsed.jd && parsed.jd.length > 30 ? parsed.jd : fallback.jd,
-      salaryRange: {
-        min: normalizedSalaryMin,
-        max: normalizedSalaryMax,
-        currency: normalizedCurrency,
-      },
-      location: parsed.location || fallback.location,
-      city: parsed.city || fallback.city || "",
-      pincode: parsed.pincode || fallback.pincode || "",
-      experienceRequired: {
-        min: normalizedExpMin,
-        max: normalizedExpMax,
-      },
-      jobType: normalizedJobType,
-      applyUrl,
-      applyMode,
-      skills,
-    };
-
-    return JobExtractedSchema.parse(sanitizedData);
-  } catch (err: any) {
-    console.warn("AI job extraction using heuristic fallback engine:", err?.message);
-    return fallback;
+  const firstBrace = content.indexOf("{");
+  const lastBrace = content.lastIndexOf("}");
+  if (firstBrace === -1 || lastBrace === -1) {
+    throw new Error("AI model returned an invalid non-JSON response.");
   }
+
+  const parsed = JSON.parse(content.slice(firstBrace, lastBrace + 1));
+
+  const parsedMinSalary = Number(parsed.salaryRange?.min);
+  const parsedMaxSalary = Number(parsed.salaryRange?.max);
+  const normalizedSalaryMin = Number.isFinite(parsedMinSalary) && parsedMinSalary >= 0 ? parsedMinSalary : 0;
+  const normalizedSalaryMax = Number.isFinite(parsedMaxSalary) && parsedMaxSalary >= 0 ? parsedMaxSalary : 0;
+  const rawCurrency = String(parsed.salaryRange?.currency || "").toUpperCase();
+  const normalizedCurrency = ["INR", "USD", "EUR", "GBP"].includes(rawCurrency)
+    ? rawCurrency
+    : /(?:₹|inr|rs\.?|lpa|lakhs?|india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|noida|gurgaon|gurugram|chennai)/i.test(jobText)
+    ? "INR"
+    : "USD";
+
+  const rawJobType = String(parsed.jobType || "").toLowerCase();
+  const normalizedJobType: "remote" | "hybrid" | "onsite" = rawJobType.includes("remot")
+    ? "remote"
+    : rawJobType.includes("hybr")
+    ? "hybrid"
+    : rawJobType.includes("onsite") || rawJobType.includes("on-site") || rawJobType.includes("office")
+    ? "onsite"
+    : /\bremote\b/i.test(jobText)
+    ? "remote"
+    : /\bhybrid\b/i.test(jobText)
+    ? "hybrid"
+    : "onsite";
+
+  const parsedExpMin = Number(parsed.experienceRequired?.min);
+  const parsedExpMax = Number(parsed.experienceRequired?.max);
+  const normalizedExpMin = Number.isFinite(parsedExpMin) && parsedExpMin >= 0 ? parsedExpMin : 0;
+  const normalizedExpMax = Number.isFinite(parsedExpMax) && parsedExpMax >= 0 ? parsedExpMax : normalizedExpMin;
+
+  const applyUrl = typeof parsed.applyUrl === "string" ? parsed.applyUrl.trim() : "";
+  const applyMode: "external" | "easy-apply" =
+    parsed.applyMode === "external" || parsed.applyMode === "easy-apply"
+      ? parsed.applyMode
+      : applyUrl
+      ? "external"
+      : "easy-apply";
+
+  const skills = Array.isArray(parsed.skills)
+    ? Array.from(new Set(parsed.skills.map((s: any) => String(s || "").trim()).filter(Boolean)))
+    : [];
+
+  // Only fill truly empty JD HTML with the sanitized original text (never demo text)
+  const fallbackJd =
+    typeof parsed.jd === "string" && parsed.jd.trim().length >= 10
+      ? parsed.jd.trim()
+      : `<p>${jobText.trim().replace(/\n+/g, "<br/>")}</p>`;
+
+  const sanitizedData = {
+    companyName: String(parsed.companyName || "").trim() || "Unknown Company",
+    companyLogoUrl: typeof parsed.companyLogoUrl === "string" ? parsed.companyLogoUrl.trim() : "",
+    role: String(parsed.role || "").trim() || "Untitled Role",
+    jd: fallbackJd,
+    salaryRange: {
+      min: normalizedSalaryMin,
+      max: normalizedSalaryMax,
+      currency: normalizedCurrency,
+    },
+    location: String(parsed.location || "").trim(),
+    city: String(parsed.city || "").trim(),
+    pincode: String(parsed.pincode || "").trim(),
+    experienceRequired: {
+      min: normalizedExpMin,
+      max: normalizedExpMax,
+    },
+    jobType: normalizedJobType,
+    applyUrl,
+    applyMode,
+    skills,
+  };
+
+  return JobExtractedSchema.parse(sanitizedData);
 }

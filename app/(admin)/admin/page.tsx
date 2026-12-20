@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Modal } from "@/components/ui/dialog";
+import { EmailBroadcastToggle } from "@/components/admin/EmailBroadcastToggle";
 import { formatRelativeTime, formatSalaryRange } from "@/lib/utils";
 
 export default function AdminDashboardPage() {
@@ -262,6 +263,8 @@ export default function AdminDashboardPage() {
       skills: "TypeScript, React, Next.js, Node.js",
       description: "We are seeking a high-caliber engineer to architect distributed, scalable cloud services...",
       status: "published",
+      notifyAllUsers: false,
+      emailAudience: "all",
     });
     setJobModalOpen(true);
   };
@@ -280,6 +283,8 @@ export default function AdminDashboardPage() {
       skills: Array.isArray(job.skills) ? job.skills.join(", ") : job.skills || "",
       description: job.jd || job.description || "",
       status: job.status || "published",
+      notifyAllUsers: false,
+      emailAudience: "all",
     });
     setJobModalOpen(true);
   };
@@ -307,6 +312,8 @@ export default function AdminDashboardPage() {
         jd: jobForm.description,
         description: jobForm.description,
         status: jobForm.status,
+        notifyAllUsers: jobForm.status === "published" ? Boolean(jobForm.notifyAllUsers) : false,
+        emailAudience: jobForm.emailAudience || "all",
       };
 
       if (jobModalMode === "create") {
@@ -317,7 +324,10 @@ export default function AdminDashboardPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to create job");
-        showFeedback("success", `Job "${jobForm.role}" posted successfully!`);
+        const qInfo = data.emailQueue?.queued
+          ? ` (${data.emailQueue.queuedCount} email(s) queued)`
+          : "";
+        showFeedback("success", `Job "${jobForm.role}" posted successfully!${qInfo}`);
       } else {
         const res = await fetch(`/api/jobs/${jobForm.id}`, {
           method: "PUT",
@@ -326,7 +336,10 @@ export default function AdminDashboardPage() {
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to update job");
-        showFeedback("success", `Job "${jobForm.role}" updated successfully!`);
+        const qInfo = data.emailQueue?.queued
+          ? ` (${data.emailQueue.queuedCount} email(s) queued)`
+          : "";
+        showFeedback("success", `Job "${jobForm.role}" updated successfully!${qInfo}`);
       }
 
       setJobModalOpen(false);
@@ -1724,6 +1737,14 @@ export default function AdminDashboardPage() {
               <option value="draft">Draft</option>
             </select>
           </div>
+
+          <EmailBroadcastToggle
+            enabled={Boolean(jobForm.notifyAllUsers)}
+            onEnabledChange={(val) => setJobForm({ ...jobForm, notifyAllUsers: val })}
+            audience={jobForm.emailAudience === "seekers" ? "seekers" : "all"}
+            onAudienceChange={(aud) => setJobForm({ ...jobForm, emailAudience: aud })}
+            disabled={jobForm.status !== "published"}
+          />
 
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-border">
             <Button
